@@ -131,8 +131,17 @@ router.patch(
         return res.status(400).json({ success: false, error: 'Cannot suspend or block your own Super Admin account' });
       }
 
+      const prevStatus = target.approvalStatus;
       if (req.body.approvalStatus !== undefined) target.approvalStatus = req.body.approvalStatus;
       if (req.body.suspensionReason !== undefined) target.suspensionReason = req.body.suspensionReason;
+
+      // Apply platform default approved limits automatically when approving a pending user unless explicit limits are passed
+      if (req.body.approvalStatus === 'approved' && prevStatus === 'pending') {
+        const settings = await getPlatformSettings();
+        if (req.body.dailyLimit === undefined) target.dailyLimit = settings.defaultDailyLimit;
+        if (req.body.monthlyLimit === undefined) target.monthlyLimit = settings.defaultMonthlyLimit;
+      }
+
       if (req.body.dailyLimit !== undefined) target.dailyLimit = req.body.dailyLimit;
       if (req.body.monthlyLimit !== undefined) target.monthlyLimit = req.body.monthlyLimit;
       if (req.body.role !== undefined) target.role = req.body.role;
