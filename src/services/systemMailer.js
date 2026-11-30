@@ -33,30 +33,44 @@ export async function sendSystemEmail({ to, subject, html, text }) {
   }
 
   // 2. Try SYSTEM_SMTP_* env fallback
-  if (env.systemSmtp.host && env.systemSmtp.user) {
+  if (env.systemSmtp.host && env.systemSmtp.user && env.systemSmtp.pass) {
     const transporter = nodemailer.createTransport({
       host: env.systemSmtp.host,
       port: env.systemSmtp.port,
       secure: env.systemSmtp.port === 465,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
       auth: {
         user: env.systemSmtp.user,
         pass: env.systemSmtp.pass,
       },
     });
-    const info = await transporter.sendMail({
-      from: env.systemSmtp.from,
-      to,
-      subject,
-      html,
-      text,
-    });
-    transporter.close();
-    return { delivered: true, mode: 'system_smtp', messageId: info.messageId };
+    try {
+      const info = await transporter.sendMail({
+        from: env.systemSmtp.from || env.systemSmtp.user,
+        to,
+        subject,
+        html,
+        text,
+      });
+      if (!env.isTest) {
+        console.info(`[SystemMailer] Verification/System email sent to ${to} via SYSTEM_SMTP (${info.messageId})`);
+      }
+      return { delivered: true, mode: 'system_smtp', messageId: info.messageId };
+    } catch (err) {
+      if (!env.isTest) {
+        console.error(`[SystemMailer] SYSTEM_SMTP failed for ${to}:`, err.message);
+      }
+      return { delivered: false, mode: 'smtp_error', error: err.message };
+    } finally {
+      transporter.close();
+    }
   }
 
   // 3. Zero-config dev/test fallback
   if (!env.isTest) {
-    console.info(`[SystemMailer DEV] To: ${to} | Subject: ${subject}\n${text}`);
+    console.warn(`[SystemMailer] No active platform SMTP or SYSTEM_SMTP_* configured! Verification email for ${to} was NOT sent.\n${text}`);
   }
   return { delivered: false, mode: 'dev_log' };
 }

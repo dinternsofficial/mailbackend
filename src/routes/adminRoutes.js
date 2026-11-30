@@ -116,6 +116,7 @@ router.patch(
   validateBody(
     z.object({
       approvalStatus: z.enum(['pending', 'approved', 'suspended', 'blocked']).optional(),
+      isEmailVerified: z.boolean().optional(),
       suspensionReason: z.string().max(300).optional(),
       dailyLimit: z.number().int().min(0).optional(),
       monthlyLimit: z.number().int().min(0).optional(),
@@ -133,6 +134,13 @@ router.patch(
 
       const prevStatus = target.approvalStatus;
       if (req.body.approvalStatus !== undefined) target.approvalStatus = req.body.approvalStatus;
+      if (req.body.isEmailVerified !== undefined) {
+        target.isEmailVerified = req.body.isEmailVerified;
+        if (req.body.isEmailVerified) {
+          target.emailVerificationTokenHash = undefined;
+          target.emailVerificationExpires = undefined;
+        }
+      }
       if (req.body.suspensionReason !== undefined) target.suspensionReason = req.body.suspensionReason;
 
       // Apply platform default approved limits automatically when approving a pending user unless explicit limits are passed
