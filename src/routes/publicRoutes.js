@@ -14,7 +14,10 @@ const TRANSPARENT_GIF = Buffer.from(
 
 router.get('/health', async (_req, res) => {
   const dbConnected = mongoose.connection.readyState === 1;
-  const queue = await getQueueStats().catch(() => ({ driver: 'unavailable' }));
+  const queue = await Promise.race([
+    getQueueStats().catch(() => ({ driver: 'unavailable' })),
+    new Promise((resolve) => setTimeout(() => resolve({ driver: 'timeout' }), 2000)),
+  ]);
   res.json({
     success: true,
     service: env.appName,

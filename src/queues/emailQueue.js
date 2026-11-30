@@ -8,12 +8,22 @@ const QUEUE_NAME = 'velomail-emails';
 const PRIORITY_MAP = { high: 1, normal: 5, low: 10 };
 
 let redisConnection = null;
+let workerRedisConnection = null;
 let bullQueue = null;
 let bullWorker = null;
 let mode = 'in_memory';
 
 // In-memory fallback scheduler for local dev/testing when REDIS_URL is not configured
 const localTimers = new Map();
+
+function normalizeRedisUrl(rawUrl) {
+  let u = String(rawUrl || '').trim();
+  if (!u) return '';
+  if (u.includes('upstash.io') && u.startsWith('redis://')) {
+    u = 'rediss://' + u.slice('redis://'.length);
+  }
+  return u;
+}
 
 function getPriorityValue(priority) {
   return PRIORITY_MAP[priority] ?? 5;
@@ -35,12 +45,35 @@ async function runLocalJobWithBackoff(emailId, attempt = 0, maxRetries = 4) {
 }
 
 export async function initEmailQueue() {
-  if (env.redisUrl && !env.isTest) {
+  const normalizedRedisUrl = normalizeRedisUrl(env.redisUrl);
+  if (normalizedRedisUrl && !env.isTest) {
     try {
-      redisConnection = new IORedis(env.redisUrl, {
-        maxRetriesPerRequest: null,
+      const parsed = new URL(normalizedRedisUrl);
+      const useTls = normalizedRedisUrl.startsWith('rediss://');
+      const tlsConfig = useTls ? { servername: parsed.hostname } : undefined;
+
+      // Test connection first with fast-fail timeout so bad/unreachable Redis falls back cleanly
+      const probe = new IORedis(normalizedRedisUrl, {
+        maxRetriesPerRequest: 1,
+        connectTimeout: 5000,
+        enableReadyCheck: true,
+        retryStrategy: () => null,
+        tls: tlsConfig,
+      });
+      probe.on('error', () => {});
+
+      await Promise.race([
+        probe.ping(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Redis ping timeout')), 5000)),
+      ]);
+      await probe.quit().catch(() => probe.disconnect());
+
+      redisConnection = new IORedis(normalizedRedisUrl, {
+        maxRetriesPerRequest: 2,
+        connectTimeout: 8000,
+        keepAlive: 10000,
         enableReadyCheck: false,
-        tls: env.redisUrl.startsWith('rediss://') ? {} : undefined,
+        tls: tlsConfig,
       });
       redisConnection.on('error', (err) => {
         if (!env.isTest) console.error('[Redis] Connection error:', err.message);
@@ -59,8 +92,14 @@ export async function initEmailQueue() {
         if (!env.isTest) console.error('[BullMQ Queue] Error:', err.message);
       });
 
-      const workerConn = redisConnection.duplicate();
-      workerConn.on('error', (err) => {
+      workerRedisConnection = new IORedis(normalizedRedisUrl, {
+        maxRetriesPerRequest: null,
+        connectTimeout: 8000,
+        keepAlive: 10000,
+        enableReadyCheck: false,
+        tls: tlsConfig,
+      });
+      workerRedisConnection.on('error', (err) => {
         if (!env.isTest) console.error('[Redis Worker] Connection error:', err.message);
       });
 
@@ -68,8 +107,9 @@ export async function initEmailQueue() {
         QUEUE_NAME,
         async (job) => processEmailJob(job.data.emailId),
         {
-          connection: workerConn,
+          connection: workerRedisConnection,
           concurrency: 5,
+          drainDelay: 5,
         }
       );
       bullWorker.on('error', (err) => {
@@ -85,7 +125,17 @@ export async function initEmailQueue() {
       mode = 'bullmq_redis';
       return { mode };
     } catch (err) {
-      console.warn('[Queue] Redis connection failed, falling back to in-memory queue:', err.message);
+      console.warn('[Queue] Redis unavailable, using in-memory queue fallback:', err.message);
+      if (redisConnection) {
+        redisConnection.disconnect();
+        redisConnection = null;
+      }
+      if (workerRedisConnection) {
+        workerRedisConnection.disconnect();
+        workerRedisConnection = null;
+      }
+      bullQueue = null;
+      bullWorker = null;
       mode = 'in_memory';
     }
   }
@@ -178,7 +228,10 @@ export async function getQueueStats() {
 
   let bullCounts = null;
   if (mode === 'bullmq_redis' && bullQueue) {
-    bullCounts = await bullQueue.getJobCounts('waiting', 'active', 'delayed', 'failed', 'completed').catch(() => null);
+    bullCounts = await Promise.race([
+      bullQueue.getJobCounts('waiting', 'active', 'delayed', 'failed', 'completed').catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
   }
 
   return {
@@ -208,8 +261,12 @@ export async function closeEmailQueue() {
     await bullQueue.close().catch(() => {});
     bullQueue = null;
   }
+  if (workerRedisConnection) {
+    await workerRedisConnection.quit().catch(() => workerRedisConnection.disconnect());
+    workerRedisConnection = null;
+  }
   if (redisConnection) {
-    await redisConnection.quit().catch(() => {});
+    await redisConnection.quit().catch(() => redisConnection.disconnect());
     redisConnection = null;
   }
 }
