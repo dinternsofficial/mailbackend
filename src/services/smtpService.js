@@ -86,7 +86,9 @@ export async function createTransporterForProvider(providerDoc) {
     ? providerDoc
     : await SmtpProvider.findById(providerDoc._id).select('+credentialsEncrypted');
 
-  const password = provider.credentialsEncrypted ? decryptSecret(provider.credentialsEncrypted) : '';
+  const rawPassword = provider.credentialsEncrypted ? decryptSecret(provider.credentialsEncrypted) : '';
+  const isGmail = provider.type === 'gmail' || String(provider.host || '').toLowerCase().includes('gmail.com');
+  const password = isGmail ? rawPassword.replace(/\s+/g, '') : rawPassword;
   const secure = provider.encryption === 'tls';
   const requireTLS = provider.encryption === 'starttls';
 

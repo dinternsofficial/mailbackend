@@ -34,6 +34,8 @@ export async function sendSystemEmail({ to, subject, html, text }) {
 
   // 2. Try SYSTEM_SMTP_* env fallback
   if (env.systemSmtp.host && env.systemSmtp.user && env.systemSmtp.pass) {
+    const isGmail = env.systemSmtp.host.toLowerCase().includes('gmail.com');
+    const smtpPass = isGmail ? env.systemSmtp.pass.replace(/\s+/g, '') : env.systemSmtp.pass;
     const transporter = nodemailer.createTransport({
       host: env.systemSmtp.host,
       port: env.systemSmtp.port,
@@ -43,7 +45,7 @@ export async function sendSystemEmail({ to, subject, html, text }) {
       socketTimeout: 15000,
       auth: {
         user: env.systemSmtp.user,
-        pass: env.systemSmtp.pass,
+        pass: smtpPass,
       },
     });
     try {
