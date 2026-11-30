@@ -24,7 +24,7 @@ async function start() {
   const queueStatus = await initEmailQueue();
   const app = createApp();
 
-  const server = app.listen(env.port, () => {
+  const server = app.listen(env.port, '0.0.0.0', () => {
     console.log(
       `[${env.appName}] Backend running on port ${env.port} (${env.nodeEnv}) | Queue driver: ${queueStatus.mode}`
     );

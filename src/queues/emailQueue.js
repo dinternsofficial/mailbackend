@@ -42,6 +42,9 @@ export async function initEmailQueue() {
         enableReadyCheck: false,
         tls: env.redisUrl.startsWith('rediss://') ? {} : undefined,
       });
+      redisConnection.on('error', (err) => {
+        if (!env.isTest) console.error('[Redis] Connection error:', err.message);
+      });
 
       bullQueue = new Queue(QUEUE_NAME, {
         connection: redisConnection,
@@ -52,15 +55,26 @@ export async function initEmailQueue() {
           removeOnFail: { count: 1000 },
         },
       });
+      bullQueue.on('error', (err) => {
+        if (!env.isTest) console.error('[BullMQ Queue] Error:', err.message);
+      });
+
+      const workerConn = redisConnection.duplicate();
+      workerConn.on('error', (err) => {
+        if (!env.isTest) console.error('[Redis Worker] Connection error:', err.message);
+      });
 
       bullWorker = new Worker(
         QUEUE_NAME,
         async (job) => processEmailJob(job.data.emailId),
         {
-          connection: redisConnection.duplicate(),
+          connection: workerConn,
           concurrency: 5,
         }
       );
+      bullWorker.on('error', (err) => {
+        if (!env.isTest) console.error('[BullMQ Worker] Error:', err.message);
+      });
 
       bullWorker.on('failed', (job, err) => {
         if (!env.isTest) {
