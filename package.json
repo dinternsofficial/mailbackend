@@ -1,0 +1,42 @@
+{
+  "name": "velomail-backend",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "setup-admin": "node src/scripts/setupAdmin.js",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "bullmq": "^5.34.0",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.0.0",
+    "ioredis": "^5.5.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.9.5",
+    "multer": "^1.4.5-lts.1",
+    "nodemailer": "^6.10.0",
+    "sanitize-html": "^2.14.0",
+    "swagger-ui-express": "^5.0.1",
+    "velomail-platform": "file:..",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "mailparser": "^3.7.2",
+    "mongodb-memory-server": "^10.1.4",
+    "smtp-server": "^3.13.6",
+    "supertest": "^7.0.0",
+    "vitest": "^3.0.5"
+  }
+}
