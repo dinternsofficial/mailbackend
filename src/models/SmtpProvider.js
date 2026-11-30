@@ -7,7 +7,7 @@ const smtpProviderSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true, maxlength: 100 },
     type: {
       type: String,
-      enum: ['gmail', 'outlook', 'custom', 'external', 'self_hosted'],
+      enum: ['gmail', 'outlook', 'custom', 'external', 'self_hosted', 'brevo_api', 'http_relay'],
       required: true,
     },
     host: { type: String, required: true, trim: true },

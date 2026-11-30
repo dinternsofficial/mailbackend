@@ -6,6 +6,8 @@ import { SmtpProvider } from '../models/SmtpProvider.js';
 export const PROVIDER_PRESETS = {
   gmail: { host: 'smtp.gmail.com', port: 465, encryption: 'tls', recommendedSpfInclude: '_spf.google.com' },
   outlook: { host: 'smtp-mail.outlook.com', port: 587, encryption: 'starttls', recommendedSpfInclude: 'spf.protection.outlook.com' },
+  brevo_api: { host: 'https://api.brevo.com/v3/smtp/email', port: 443, encryption: 'tls', recommendedSpfInclude: 'spf.brevo.com' },
+  http_relay: { host: 'https://script.google.com/macros/s/YOUR_DEPLOY_ID/exec', port: 443, encryption: 'tls', recommendedSpfInclude: '' },
   custom: { host: '', port: 587, encryption: 'starttls', recommendedSpfInclude: '' },
   external: { host: '', port: 587, encryption: 'starttls', recommendedSpfInclude: '' },
   self_hosted: { host: '', port: 587, encryption: 'starttls', recommendedSpfInclude: 'a mx' },
@@ -81,6 +83,141 @@ export function isSenderAuthorizedForProvider(provider, fromAddress) {
   });
 }
 
+function parseDisplayAndEmail(fromStr) {
+  const cleaned = sanitizeEmailHeader(fromStr);
+  const match = cleaned.match(/^(.*?)<([^>]+)>$/);
+  if (match) {
+    return {
+      name: match[1].trim().replace(/^"|"$/g, ''),
+      email: match[2].trim().toLowerCase(),
+    };
+  }
+  return { name: '', email: cleaned.toLowerCase() };
+}
+
+export async function sendViaBrevoHttpApi(apiKey, mailPayload) {
+  const sender = parseDisplayAndEmail(mailPayload.from);
+  const body = {
+    sender: sender.name ? { name: sender.name, email: sender.email } : { email: sender.email },
+    to: (mailPayload.to || []).map((addr) => ({ email: extractEmailAddress(addr) })),
+    subject: sanitizeEmailHeader(mailPayload.subject),
+    ...(mailPayload.html ? { htmlContent: mailPayload.html } : {}),
+    ...(mailPayload.text ? { textContent: mailPayload.text } : {}),
+    ...(mailPayload.replyTo ? { replyTo: { email: extractEmailAddress(mailPayload.replyTo) } } : {}),
+  };
+
+  if (mailPayload.cc?.length) {
+    body.cc = mailPayload.cc.map((addr) => ({ email: extractEmailAddress(addr) }));
+  }
+  if (mailPayload.bcc?.length) {
+    body.bcc = mailPayload.bcc.map((addr) => ({ email: extractEmailAddress(addr) }));
+  }
+  if (mailPayload.attachments?.length) {
+    body.attachment = mailPayload.attachments.map((att) => ({
+      name: att.filename,
+      content: Buffer.isBuffer(att.content)
+        ? att.content.toString('base64')
+        : Buffer.from(att.content || '').toString('base64'),
+    }));
+  }
+
+  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      'api-key': apiKey,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const isPermanent = [400, 401, 403, 404].includes(res.status);
+    const err = new Error(data.message || `Brevo API error (${res.status})`);
+    err.smtpClassification = {
+      isPermanent,
+      isBounce: false,
+      responseCode: res.status,
+      message: err.message,
+    };
+    throw err;
+  }
+
+  return {
+    messageId: data.messageId || `brevo_${Date.now()}`,
+    response: '201 Accepted via Brevo HTTP API',
+    accepted: mailPayload.to,
+    rejected: [],
+  };
+}
+
+export async function sendViaHttpRelay(relayUrl, token, mailPayload) {
+  let parsed;
+  try {
+    parsed = new URL(relayUrl);
+  } catch {
+    throw new Error('Invalid HTTPS relay URL');
+  }
+  if (!['https:', 'http:'].includes(parsed.protocol)) {
+    throw new Error('HTTP relay must use https://');
+  }
+
+  const body = {
+    token,
+    publicId: mailPayload.publicId,
+    from: sanitizeEmailHeader(mailPayload.from),
+    to: (mailPayload.to || []).map(sanitizeEmailHeader),
+    cc: (mailPayload.cc || []).map(sanitizeEmailHeader),
+    bcc: (mailPayload.bcc || []).map(sanitizeEmailHeader),
+    replyTo: mailPayload.replyTo ? sanitizeEmailHeader(mailPayload.replyTo) : undefined,
+    subject: sanitizeEmailHeader(mailPayload.subject),
+    html: mailPayload.html || '',
+    text: mailPayload.text || '',
+    attachments: (mailPayload.attachments || []).map((att) => ({
+      filename: att.filename,
+      contentType: att.contentType,
+      contentBase64: Buffer.isBuffer(att.content)
+        ? att.content.toString('base64')
+        : Buffer.from(att.content || '').toString('base64'),
+    })),
+  };
+
+  const res = await fetch(parsed.toString(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  const rawText = await res.text().catch(() => '');
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    data = { message: rawText };
+  }
+
+  if (!res.ok || data.success === false) {
+    const err = new Error(data.error || data.message || `HTTP Relay error (${res.status})`);
+    err.smtpClassification = {
+      isPermanent: [400, 401, 403].includes(res.status),
+      isBounce: false,
+      responseCode: res.status,
+      message: err.message,
+    };
+    throw err;
+  }
+
+  return {
+    messageId: data.messageId || `relay_${Date.now()}`,
+    response: '200 Accepted via HTTPS Relay',
+    accepted: mailPayload.to,
+    rejected: [],
+  };
+}
+
 export async function createTransporterForProvider(providerDoc) {
   const provider = providerDoc.credentialsEncrypted !== undefined
     ? providerDoc
@@ -95,6 +232,7 @@ export async function createTransporterForProvider(providerDoc) {
   const transportConfig = {
     host: provider.host,
     port: provider.port,
+    family: 4,
     secure,
     requireTLS,
     connectionTimeout: 10000,
@@ -118,10 +256,10 @@ export async function createTransporterForProvider(providerDoc) {
 }
 
 export function classifySmtpError(err) {
+  if (err?.smtpClassification) return err.smtpClassification;
   const code = Number(err?.responseCode || 0);
   const msg = String(err?.message || err?.response || 'SMTP delivery error');
 
-  // Permanent 5xx rejections (invalid mailbox, auth error, policy block)
   const permanentCodes = [500, 501, 502, 503, 504, 530, 535, 550, 551, 552, 553, 554];
   const isBounce = [550, 551, 552, 553].includes(code) || /user unknown|no such user|mailbox unavailable|recipient rejected/i.test(msg);
   const isPermanent =
@@ -140,6 +278,57 @@ export function classifySmtpError(err) {
 export async function testProviderConnection(providerDoc) {
   const provider = await SmtpProvider.findById(providerDoc._id).select('+credentialsEncrypted');
   if (!provider) throw new Error('Provider not found');
+
+  if (provider.type === 'brevo_api') {
+    const apiKey = provider.credentialsEncrypted ? decryptSecret(provider.credentialsEncrypted) : '';
+    try {
+      const res = await fetch('https://api.brevo.com/v3/account', {
+        headers: { 'api-key': apiKey, Accept: 'application/json' },
+        signal: AbortSignal.timeout(10000),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || `Brevo returned HTTP ${res.status}`);
+      provider.connectionStatus = 'healthy';
+      provider.lastTestedAt = new Date();
+      provider.lastError = '';
+      await provider.save();
+      return { ok: true, status: 'healthy', message: `Brevo HTTP API connected (${data.email || 'OK'})` };
+    } catch (err) {
+      provider.connectionStatus = 'down';
+      provider.lastTestedAt = new Date();
+      provider.lastError = err.message;
+      await provider.save();
+      return { ok: false, status: 'down', message: err.message };
+    }
+  }
+
+  if (provider.type === 'http_relay') {
+    try {
+      const parsed = new URL(provider.host);
+      if (!['https:', 'http:'].includes(parsed.protocol)) {
+        throw new Error('Relay URL must start with https://');
+      }
+      const token = provider.credentialsEncrypted ? decryptSecret(provider.credentialsEncrypted) : '';
+      const res = await fetch(parsed.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'ping', token }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) throw new Error(`HTTP Relay returned ${res.status}`);
+      provider.connectionStatus = 'healthy';
+      provider.lastTestedAt = new Date();
+      provider.lastError = '';
+      await provider.save();
+      return { ok: true, status: 'healthy', message: 'HTTPS Mail Relay reachable' };
+    } catch (err) {
+      provider.connectionStatus = 'down';
+      provider.lastTestedAt = new Date();
+      provider.lastError = err.message;
+      await provider.save();
+      return { ok: false, status: 'down', message: err.message };
+    }
+  }
 
   const transporter = await createTransporterForProvider(provider);
   try {
@@ -163,6 +352,48 @@ export async function testProviderConnection(providerDoc) {
 export async function sendMailThroughProvider(providerDoc, mailPayload) {
   const provider = await SmtpProvider.findById(providerDoc._id).select('+credentialsEncrypted');
   if (!provider) throw new Error('Provider not found');
+
+  if (provider.type === 'brevo_api') {
+    const apiKey = provider.credentialsEncrypted ? decryptSecret(provider.credentialsEncrypted) : '';
+    try {
+      const result = await sendViaBrevoHttpApi(apiKey, mailPayload);
+      await SmtpProvider.updateOne(
+        { _id: provider._id },
+        { $set: { connectionStatus: 'healthy', lastError: '' } }
+      );
+      return result;
+    } catch (err) {
+      const classified = classifySmtpError(err);
+      if (!classified.isPermanent) {
+        await SmtpProvider.updateOne(
+          { _id: provider._id },
+          { $set: { connectionStatus: 'degraded', lastError: classified.message } }
+        );
+      }
+      throw Object.assign(new Error(classified.message), { smtpClassification: classified });
+    }
+  }
+
+  if (provider.type === 'http_relay') {
+    const token = provider.credentialsEncrypted ? decryptSecret(provider.credentialsEncrypted) : '';
+    try {
+      const result = await sendViaHttpRelay(provider.host, token, mailPayload);
+      await SmtpProvider.updateOne(
+        { _id: provider._id },
+        { $set: { connectionStatus: 'healthy', lastError: '' } }
+      );
+      return result;
+    } catch (err) {
+      const classified = classifySmtpError(err);
+      if (!classified.isPermanent) {
+        await SmtpProvider.updateOne(
+          { _id: provider._id },
+          { $set: { connectionStatus: 'degraded', lastError: classified.message } }
+        );
+      }
+      throw Object.assign(new Error(classified.message), { smtpClassification: classified });
+    }
+  }
 
   const transporter = await createTransporterForProvider(provider);
   try {

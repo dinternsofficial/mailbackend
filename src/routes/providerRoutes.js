@@ -71,7 +71,7 @@ router.get('/', async (req, res, next) => {
 
 const providerSchema = z.object({
   name: z.string().min(2).max(100),
-  type: z.enum(['gmail', 'outlook', 'custom', 'external', 'self_hosted']),
+  type: z.enum(['gmail', 'outlook', 'custom', 'external', 'self_hosted', 'brevo_api', 'http_relay']),
   host: z.string().min(1),
   port: z.number().int().min(1).max(65535),
   encryption: z.enum(['tls', 'starttls', 'none']).default('starttls'),

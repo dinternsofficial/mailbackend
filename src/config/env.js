@@ -59,6 +59,9 @@ export const env = {
   refreshTokenExpiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
   cookieDomain: process.env.COOKIE_DOMAIN || undefined,
   cookieSecure: process.env.COOKIE_SECURE === 'true' || isProd,
+  systemBrevoApiKey: process.env.SYSTEM_BREVO_API_KEY || '',
+  systemHttpRelayUrl: process.env.SYSTEM_HTTP_RELAY_URL || '',
+  systemHttpRelayToken: process.env.SYSTEM_HTTP_RELAY_TOKEN || '',
   systemSmtp: {
     host: process.env.SYSTEM_SMTP_HOST || '',
     port: Number(process.env.SYSTEM_SMTP_PORT || 587),
