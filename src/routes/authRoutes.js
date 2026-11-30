@@ -290,9 +290,21 @@ router.post('/resend-verification', validateBody(z.object({ email: z.string().em
         html: `<p>Verify your email: <a href="${verifyUrl}">Verify Email</a></p>`,
         text: `Verify your email: ${verifyUrl}`,
       });
+      if (mailInfo.mode === 'smtp_error') {
+        return res.status(502).json({
+          success: false,
+          error: `SMTP failed to send verification email: ${mailInfo.error}`,
+        });
+      }
+      if (mailInfo.mode === 'dev_log' && env.isProd) {
+        return res.status(503).json({
+          success: false,
+          error: 'System SMTP is not configured. Please configure SYSTEM_SMTP or a Platform SMTP Provider.',
+        });
+      }
       return res.json({
         success: true,
-        message: 'If the account exists and is unverified, a verification email has been sent.',
+        message: 'Verification email sent! Please check your inbox and spam folder.',
         ...(mailInfo.mode === 'dev_log' && !env.isProd ? { devVerificationToken: rawToken } : {}),
       });
     }
