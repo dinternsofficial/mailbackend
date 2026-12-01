@@ -176,7 +176,7 @@ router.patch(
 // Platform-wide SMTP providers
 const adminProviderSchema = z.object({
   name: z.string().min(2).max(100),
-  type: z.enum(['gmail', 'outlook', 'custom', 'external', 'self_hosted', 'brevo_api', 'http_relay']),
+  type: z.enum(['gmail', 'outlook', 'custom', 'external', 'self_hosted', 'brevo_api', 'resend_api', 'http_relay']),
   host: z.string().min(1),
   port: z.number().int().min(1).max(65535),
   encryption: z.enum(['tls', 'starttls', 'none']).default('starttls'),

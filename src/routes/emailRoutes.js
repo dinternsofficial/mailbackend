@@ -162,7 +162,12 @@ async function prepareAndEnqueueSingleEmail({ req, body, attachmentsMeta = [] })
   const { settings } = await checkQuotasBeforeEnqueue(user, allowedTo.length);
 
   // Pre-flight authorized provider availability check
-  const preSelection = await selectAuthorizedProvider({ userId: user._id, fromEmail });
+  const preSelection = await selectAuthorizedProvider({
+    userId: user._id,
+    fromEmail,
+    category,
+    preferredProviderId: body.providerId || null,
+  });
   if (!preSelection.provider && preSelection.reason !== 'providers_unavailable') {
     const err = new Error(preSelection.message);
     err.statusCode = preSelection.reason === 'provider_quota_exhausted' ? 429 : 403;

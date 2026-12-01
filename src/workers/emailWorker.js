@@ -107,6 +107,7 @@ export async function processEmailJob(emailObjectId) {
     const selection = await selectAuthorizedProvider({
       userId: email.userId,
       fromEmail: email.fromEmail,
+      category: email.category || 'transactional',
       excludeProviderIds: triedProviderIds,
     });
 

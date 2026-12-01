@@ -7,6 +7,7 @@ export const PROVIDER_PRESETS = {
   gmail: { host: 'smtp.gmail.com', port: 465, encryption: 'tls', recommendedSpfInclude: '_spf.google.com' },
   outlook: { host: 'smtp-mail.outlook.com', port: 587, encryption: 'starttls', recommendedSpfInclude: 'spf.protection.outlook.com' },
   brevo_api: { host: 'https://api.brevo.com/v3/smtp/email', port: 443, encryption: 'tls', recommendedSpfInclude: 'spf.brevo.com' },
+  resend_api: { host: 'https://api.resend.com/emails', port: 443, encryption: 'tls', recommendedSpfInclude: 'amazonses.com' },
   http_relay: { host: 'https://script.google.com/macros/s/YOUR_DEPLOY_ID/exec', port: 443, encryption: 'tls', recommendedSpfInclude: '' },
   custom: { host: '', port: 587, encryption: 'starttls', recommendedSpfInclude: '' },
   external: { host: '', port: 587, encryption: 'starttls', recommendedSpfInclude: '' },
@@ -148,6 +149,59 @@ export async function sendViaBrevoHttpApi(apiKey, mailPayload) {
   return {
     messageId: data.messageId || `brevo_${Date.now()}`,
     response: '201 Accepted via Brevo HTTP API',
+    accepted: mailPayload.to,
+    rejected: [],
+  };
+}
+
+export async function sendViaResendHttpApi(apiKey, mailPayload) {
+  const body = {
+    from: sanitizeEmailHeader(mailPayload.from),
+    to: (mailPayload.to || []).map(sanitizeEmailHeader),
+    subject: sanitizeEmailHeader(mailPayload.subject),
+    ...(mailPayload.html ? { html: mailPayload.html } : {}),
+    ...(mailPayload.text ? { text: mailPayload.text } : {}),
+    ...(mailPayload.replyTo ? { reply_to: sanitizeEmailHeader(mailPayload.replyTo) } : {}),
+    ...(mailPayload.cc?.length ? { cc: mailPayload.cc.map(sanitizeEmailHeader) } : {}),
+    ...(mailPayload.bcc?.length ? { bcc: mailPayload.bcc.map(sanitizeEmailHeader) } : {}),
+    ...(mailPayload.attachments?.length
+      ? {
+          attachments: mailPayload.attachments.map((att) => ({
+            filename: att.filename,
+            content: Buffer.isBuffer(att.content)
+              ? att.content.toString('base64')
+              : Buffer.from(att.content || '').toString('base64'),
+          })),
+        }
+      : {}),
+  };
+
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const isPermanent = [400, 401, 403, 422].includes(res.status);
+    const err = new Error(data.message || `Resend API error (${res.status})`);
+    err.smtpClassification = {
+      isPermanent,
+      isBounce: false,
+      responseCode: res.status,
+      message: err.message,
+    };
+    throw err;
+  }
+
+  return {
+    messageId: data.id || `resend_${Date.now()}`,
+    response: '200 Accepted via Resend HTTP API',
     accepted: mailPayload.to,
     rejected: [],
   };
@@ -302,6 +356,29 @@ export async function testProviderConnection(providerDoc) {
     }
   }
 
+  if (provider.type === 'resend_api') {
+    const apiKey = provider.credentialsEncrypted ? decryptSecret(provider.credentialsEncrypted) : '';
+    try {
+      const res = await fetch('https://api.resend.com/domains', {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(10000),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || `Resend returned HTTP ${res.status}`);
+      provider.connectionStatus = 'healthy';
+      provider.lastTestedAt = new Date();
+      provider.lastError = '';
+      await provider.save();
+      return { ok: true, status: 'healthy', message: 'Resend HTTP API connected' };
+    } catch (err) {
+      provider.connectionStatus = 'down';
+      provider.lastTestedAt = new Date();
+      provider.lastError = err.message;
+      await provider.save();
+      return { ok: false, status: 'down', message: err.message };
+    }
+  }
+
   if (provider.type === 'http_relay') {
     try {
       const parsed = new URL(provider.host);
@@ -357,6 +434,27 @@ export async function sendMailThroughProvider(providerDoc, mailPayload) {
     const apiKey = provider.credentialsEncrypted ? decryptSecret(provider.credentialsEncrypted) : '';
     try {
       const result = await sendViaBrevoHttpApi(apiKey, mailPayload);
+      await SmtpProvider.updateOne(
+        { _id: provider._id },
+        { $set: { connectionStatus: 'healthy', lastError: '' } }
+      );
+      return result;
+    } catch (err) {
+      const classified = classifySmtpError(err);
+      if (!classified.isPermanent) {
+        await SmtpProvider.updateOne(
+          { _id: provider._id },
+          { $set: { connectionStatus: 'degraded', lastError: classified.message } }
+        );
+      }
+      throw Object.assign(new Error(classified.message), { smtpClassification: classified });
+    }
+  }
+
+  if (provider.type === 'resend_api') {
+    const apiKey = provider.credentialsEncrypted ? decryptSecret(provider.credentialsEncrypted) : '';
+    try {
+      const result = await sendViaResendHttpApi(apiKey, mailPayload);
       await SmtpProvider.updateOne(
         { _id: provider._id },
         { $set: { connectionStatus: 'healthy', lastError: '' } }

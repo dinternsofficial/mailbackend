@@ -83,17 +83,39 @@ export async function checkQuotasBeforeEnqueue(user, recipientCount = 1) {
   return { settings, userUsage };
 }
 
+function isCategoryAllowed(provider, category) {
+  const allowed = (provider.allowedCategories && provider.allowedCategories.length > 0)
+    ? provider.allowedCategories.map((c) => String(c).trim().toLowerCase())
+    : ['*'];
+  const target = String(category || 'transactional').trim().toLowerCase();
+  return allowed.includes('*') || allowed.includes(target);
+}
+
+function isExactCategoryMatch(provider, category) {
+  const allowed = (provider.allowedCategories || []).map((c) => String(c).trim().toLowerCase());
+  const target = String(category || 'transactional').trim().toLowerCase();
+  return allowed.includes(target);
+}
+
 /**
  * Intelligent provider selection:
  * 1. Considers user's own active providers first, then platform active providers.
  * 2. Strictly filters to providers whose authorizedSenders allow `fromEmail` (never bypasses restrictions).
- * 3. Strictly checks remaining daily & monthly limits (never rotates past limits).
- * 4. Skips providers marked 'down' unless fallback is explicitly needed; orders by priority ASC.
+ * 3. Filters by email `category` (`allowedCategories`), preferring providers explicitly mapped to that email type.
+ * 4. Strictly checks remaining daily & monthly limits (never rotates past limits).
+ * 5. Skips providers marked 'down' unless fallback is explicitly needed; orders by priority ASC.
  */
-export async function selectAuthorizedProvider({ userId, fromEmail, excludeProviderIds = [] }) {
+export async function selectAuthorizedProvider({
+  userId,
+  fromEmail,
+  category = 'transactional',
+  preferredProviderId = null,
+  excludeProviderIds = [],
+}) {
   const candidates = await SmtpProvider.find({
     isActive: true,
     _id: { $nin: excludeProviderIds },
+    ...(preferredProviderId ? { _id: preferredProviderId } : {}),
     $or: [
       { scope: 'user', ownerId: userId },
       { scope: 'platform' },
@@ -104,6 +126,7 @@ export async function selectAuthorizedProvider({ userId, fromEmail, excludeProvi
   for (const p of candidates) {
     await resetProviderCountersIfNeeded(p);
     if (!isSenderAuthorizedForProvider(p, fromEmail)) continue;
+    if (!preferredProviderId && !isCategoryAllowed(p, category)) continue;
     authorized.push(p);
   }
 
@@ -111,9 +134,17 @@ export async function selectAuthorizedProvider({ userId, fromEmail, excludeProvi
     return {
       provider: null,
       reason: 'no_authorized_provider',
-      message: `No active SMTP provider is authorized to send from ${fromEmail}`,
+      message: `No active provider is authorized for sender "${fromEmail}" and category "${category}"`,
     };
   }
+
+  // Prefer providers explicitly configured for this email category over wildcard ('*') providers
+  authorized.sort((a, b) => {
+    const aExact = isExactCategoryMatch(a, category) ? 0 : 1;
+    const bExact = isExactCategoryMatch(b, category) ? 0 : 1;
+    if (aExact !== bExact) return aExact - bExact;
+    return 0;
+  });
 
   const withinQuota = authorized.filter(
     (p) => p.dailySent < p.dailyLimit && p.monthlySent < p.monthlyLimit

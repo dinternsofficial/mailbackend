@@ -7,7 +7,7 @@ const smtpProviderSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true, maxlength: 100 },
     type: {
       type: String,
-      enum: ['gmail', 'outlook', 'custom', 'external', 'self_hosted', 'brevo_api', 'http_relay'],
+      enum: ['gmail', 'outlook', 'custom', 'external', 'self_hosted', 'brevo_api', 'resend_api', 'http_relay'],
       required: true,
     },
     host: { type: String, required: true, trim: true },
@@ -16,6 +16,7 @@ const smtpProviderSchema = new mongoose.Schema(
     username: { type: String, default: '', trim: true },
     credentialsEncrypted: { type: String, default: '', select: false },
     authorizedSenders: { type: [String], required: true, default: [] },
+    allowedCategories: { type: [String], default: ['*'] },
     dailyLimit: { type: Number, required: true, default: 100, min: 1 },
     monthlyLimit: { type: Number, required: true, default: 3000, min: 1 },
     dailySent: { type: Number, default: 0, min: 0 },

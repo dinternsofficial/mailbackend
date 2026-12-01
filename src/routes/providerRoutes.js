@@ -29,6 +29,7 @@ function formatProvider(p, thresholds = [70, 85, 95]) {
     encryption: p.encryption,
     username: p.scope === 'platform' ? '' : p.username,
     authorizedSenders: p.authorizedSenders,
+    allowedCategories: p.allowedCategories?.length ? p.allowedCategories : ['*'],
     dailyLimit: p.dailyLimit,
     monthlyLimit: p.monthlyLimit,
     dailySent: p.dailySent,
@@ -60,9 +61,24 @@ router.get('/', async (req, res, next) => {
       await resetProviderCountersIfNeeded(p);
     }
 
+    const activeProviders = providers.filter((p) => p.isActive && p.connectionStatus !== 'down');
+    const combinedQuota = activeProviders.reduce(
+      (acc, p) => {
+        acc.dailyLimit += p.dailyLimit || 0;
+        acc.dailySent += p.dailySent || 0;
+        acc.monthlyLimit += p.monthlyLimit || 0;
+        acc.monthlySent += p.monthlySent || 0;
+        return acc;
+      },
+      { dailyLimit: 0, dailySent: 0, monthlyLimit: 0, monthlySent: 0 }
+    );
+    combinedQuota.dailyRemaining = Math.max(0, combinedQuota.dailyLimit - combinedQuota.dailySent);
+    combinedQuota.monthlyRemaining = Math.max(0, combinedQuota.monthlyLimit - combinedQuota.monthlySent);
+
     res.json({
       success: true,
       providers: providers.map((p) => formatProvider(p, settings.alertThresholds)),
+      combinedQuota,
     });
   } catch (err) {
     next(err);
@@ -71,13 +87,14 @@ router.get('/', async (req, res, next) => {
 
 const providerSchema = z.object({
   name: z.string().min(2).max(100),
-  type: z.enum(['gmail', 'outlook', 'custom', 'external', 'self_hosted', 'brevo_api', 'http_relay']),
+  type: z.enum(['gmail', 'outlook', 'custom', 'external', 'self_hosted', 'brevo_api', 'resend_api', 'http_relay']),
   host: z.string().min(1),
   port: z.number().int().min(1).max(65535),
   encryption: z.enum(['tls', 'starttls', 'none']).default('starttls'),
   username: z.string().optional().default(''),
   password: z.string().optional().default(''),
   authorizedSenders: z.array(z.string().min(1)).min(1),
+  allowedCategories: z.array(z.string().min(1)).optional().default(['*']),
   dailyLimit: z.number().int().min(1).default(100),
   monthlyLimit: z.number().int().min(1).default(3000),
   priority: z.number().int().min(1).max(1000).default(10),
@@ -107,6 +124,7 @@ router.post('/', validateBody(providerSchema), async (req, res, next) => {
       username: req.body.username.trim(),
       credentialsEncrypted: req.body.password ? encryptSecret(req.body.password) : '',
       authorizedSenders: req.body.authorizedSenders.map((s) => s.trim().toLowerCase()),
+      allowedCategories: (req.body.allowedCategories?.length ? req.body.allowedCategories : ['*']).map((c) => c.trim().toLowerCase()),
       dailyLimit: req.body.dailyLimit,
       monthlyLimit: req.body.monthlyLimit,
       priority: req.body.priority,
@@ -161,6 +179,9 @@ router.put('/:id', validateBody(providerSchema.partial()), async (req, res, next
     }
     if (req.body.authorizedSenders !== undefined) {
       provider.authorizedSenders = req.body.authorizedSenders.map((s) => s.trim().toLowerCase());
+    }
+    if (req.body.allowedCategories !== undefined) {
+      provider.allowedCategories = (req.body.allowedCategories.length ? req.body.allowedCategories : ['*']).map((c) => c.trim().toLowerCase());
     }
     if (req.body.password) {
       provider.credentialsEncrypted = encryptSecret(req.body.password);

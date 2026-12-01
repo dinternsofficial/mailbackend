@@ -528,4 +528,49 @@ describe('VeloMail Platform End-to-End Test Suite', () => {
     expect(analyticsRes.status).toBe(200);
     expect(analyticsRes.body.overview.totalSent).toBeGreaterThanOrEqual(4);
   });
+
+  it('13. Routes emails by category across multiple providers and reports combined quota', async () => {
+    // Create a second provider restricted specifically to 'notification' emails
+    const notifProvRes = await userAAgent.post('/api/v1/providers').send({
+      name: 'Notification Relay',
+      type: 'custom',
+      host: '127.0.0.1',
+      port: smtpPort,
+      encryption: 'none',
+      username: 'smtpuser',
+      password: 'smtppass',
+      authorizedSenders: ['*@dinterns.online'],
+      allowedCategories: ['notification'],
+      dailyLimit: 300,
+      monthlyLimit: 9000,
+      priority: 10,
+      allowInsecureTlsInDev: true,
+    });
+    expect(notifProvRes.status).toBe(201);
+    const notifProvId = notifProvRes.body.provider._id;
+
+    // Combined quota combines active providers (5 + 300 = 305/day)
+    const listRes = await userAAgent.get('/api/v1/providers');
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.combinedQuota.dailyLimit).toBeGreaterThanOrEqual(305);
+
+    // Send a 'notification' email -> selects Notification Relay (exact category match) over wildcard provider
+    const sendNotif = await request(app)
+      .post('/api/v1/emails')
+      .set('Authorization', `Bearer ${userAApiKey}`)
+      .send({
+        from: 'support@dinterns.online',
+        to: ['student@example.com'],
+        category: 'notification',
+        subject: 'Weekly Digest',
+        text: 'Routed to Notification Relay',
+      });
+    expect(sendNotif.status).toBe(202);
+
+    const deliveredNotif = await waitFor(async () => {
+      const doc = await Email.findOne({ publicId: sendNotif.body.id });
+      return doc && doc.status === 'accepted' ? doc : null;
+    });
+    expect(String(deliveredNotif.providerId)).toBe(String(notifProvId));
+  });
 });
